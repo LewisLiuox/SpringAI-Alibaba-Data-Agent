@@ -1,0 +1,13 @@
+# Maven 构建产物
+target/
+
+# IDE 与编辑器局部配置
+.idea/
+*.iml
+.vscode/
+.awb/
+
+# 系统临时文件与日志
+.DS_Store
+Thumbs.db
+*.log
