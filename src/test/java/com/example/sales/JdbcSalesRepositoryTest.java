@@ -2,6 +2,7 @@ package com.example.sales;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -30,7 +31,7 @@ class JdbcSalesRepositoryTest {
     @BeforeEach
     void setUp() throws SQLException {
         H2SalesDatabase.resetSchema(JDBC_URL, USERNAME, PASSWORD);
-        repository = new JdbcSalesRepository(JDBC_URL, USERNAME, PASSWORD);
+        repository = new JdbcSalesRepository(new DriverManagerDataSource(JDBC_URL, USERNAME, PASSWORD));
     }
 
     @Test
@@ -205,7 +206,7 @@ class JdbcSalesRepositoryTest {
     void wrapsSqlExceptionWhenDatabaseTablesDoNotExist() {
         // 故意连一个没有建表的空 H2 库，复现“表不存在”故障，验证异常被包装且保留底层 SQLException 原因
         SalesRepository brokenRepository = new JdbcSalesRepository(
-                H2SalesDatabase.memoryUrl("empty_uninitialized_db"), USERNAME, PASSWORD);
+                new DriverManagerDataSource(H2SalesDatabase.memoryUrl("empty_uninitialized_db"), USERNAME, PASSWORD));
 
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,

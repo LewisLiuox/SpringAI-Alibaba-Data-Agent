@@ -1,0 +1,17 @@
+server:
+  port: 8080
+
+# 默认配置：不自动执行建表脚本，连接参数可通过环境变量或 Profile 覆盖
+spring:
+  datasource:
+    url: ${SALES_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/sales_practice?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai}
+    username: ${SALES_DATASOURCE_USERNAME:root}
+    password: ${SALES_DATASOURCE_PASSWORD:}
+  sql:
+    init:
+      mode: ${SALES_SQL_INIT:never}
+
+# MyBatis 全局配置：自动把数据库下划线列名（如 default_sort_by）映射到 Java 驼峰属性（如 defaultSortBy）
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true

@@ -1,9 +1,12 @@
 package com.example.sales;
 
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.stereotype.Repository;
+
+import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Date;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -12,18 +15,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 使用 JDBC 查询 H2 数据库中的已完成订单销量与销售额汇总。
+ * 使用 JDBC 查询数据库中的销量与销售额汇总（通过注入 Spring 托管的 DataSource 获取连接）。
  */
+@Repository
 public class JdbcSalesRepository implements SalesRepository {
 
-    private final String jdbcUrl;
-    private final String username;
-    private final String password;
+    private final DataSource dataSource;
 
-    public JdbcSalesRepository(String jdbcUrl, String username, String password) {
-        this.jdbcUrl = jdbcUrl;
-        this.username = username;
-        this.password = password;
+    public JdbcSalesRepository(DataSource dataSource) {
+        this.dataSource = dataSource;
     }
 
     public static void main(String[] args) throws SQLException {
@@ -31,7 +31,8 @@ public class JdbcSalesRepository implements SalesRepository {
         H2SalesDatabase.resetSchema(url, "sa", "");
         H2SalesDatabase.seedDefaultData(url, "sa", "");
 
-        SalesRepository repository = new JdbcSalesRepository(url, "sa", "");
+        DataSource dataSource = new DriverManagerDataSource(url, "sa", "");
+        SalesRepository repository = new JdbcSalesRepository(dataSource);
         LocalDate startDate = LocalDate.of(2026, 12, 1);
         LocalDate endDate = LocalDate.of(2026, 12, 10);
 
@@ -93,7 +94,7 @@ public class JdbcSalesRepository implements SalesRepository {
 
         // 外层 try(...) 自动关闭 Connection 和 PreparedStatement；
         // 把底层 SQLException 包装成非受检异常抛出，避免把 JDBC 细节泄漏到 SalesRepository 接口签名上
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, username, password);
+        try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
 
             // 给 SQL 里的第 1 个 ? 绑定订单状态，第 2、3 个 ? 绑定起止日期（序号从 1 开始）
@@ -129,7 +130,7 @@ public class JdbcSalesRepository implements SalesRepository {
             BigDecimal unitPrice) throws SQLException {
         validateCreateOrderArgs(orderDate, status, quantity, unitPrice);
 
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, username, password)) {
+        try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
 
             try {

@@ -1,17 +1,19 @@
 package com.example.sales;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.context.ActiveProfiles;
 
+import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -21,20 +23,18 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 启动完整 Spring Boot + 内嵌 Tomcat + H2，发真实 HTTP 请求验证 GET /api/sales 的 200 / 400 / 500 契约。
+ * 启动完整 Spring Boot + 内嵌 Tomcat + h2 Profile（自动执行 schema-h2.sql 与 data-h2.sql），
+ * 发真实 HTTP 请求验证 GET /api/sales 的 200 / 400 / 500 契约。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("h2")
 class SalesControllerTest {
 
     @Autowired
     private TestRestTemplate restTemplate;
 
-    @BeforeEach
-    void restoreSalesWebDatabase() throws SQLException {
-        String jdbcUrl = H2SalesDatabase.memoryUrl("sales_web");
-        H2SalesDatabase.resetSchema(jdbcUrl, "sa", "");
-        H2SalesDatabase.seedDefaultData(jdbcUrl, "sa", "");
-    }
+    @Autowired
+    private DataSource dataSource;
 
     @Test
     void returnsCompletedSalesSortedByCountByDefault() {
@@ -122,24 +122,48 @@ class SalesControllerTest {
     }
 
     @Test
+    void enforcesMax90DayDateRangeOverHttp() {
+        ResponseEntity<JsonNode> exactly90Days = restTemplate.getForEntity(
+                "/api/sales?startDate=2026-01-01&endDate=2026-04-01",
+                JsonNode.class);
+        assertEquals(HttpStatus.OK, exactly90Days.getStatusCode());
+        assertNotNull(exactly90Days.getBody());
+        assertTrue(exactly90Days.getBody().isArray());
+
+        ResponseEntity<JsonNode> days91 = restTemplate.getForEntity(
+                "/api/sales?startDate=2026-01-01&endDate=2026-04-02",
+                JsonNode.class);
+        assertEquals(HttpStatus.BAD_REQUEST, days91.getStatusCode());
+        assertNotNull(days91.getBody());
+        assertEquals("date range must not exceed 90 days.", days91.getBody().get("message").asText());
+    }
+
+    @Test
     void returns500WithoutLeakingSqlDetailsWhenDatabaseFails() throws SQLException {
-        String jdbcUrl = H2SalesDatabase.memoryUrl("sales_web");
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
             stmt.execute("DROP TABLE order_items");
             stmt.execute("DROP TABLE orders");
         }
 
-        ResponseEntity<JsonNode> response = restTemplate.getForEntity(
-                "/api/sales?startDate=2026-12-01&endDate=2026-12-10",
-                JsonNode.class);
+        try {
+            ResponseEntity<JsonNode> response = restTemplate.getForEntity(
+                    "/api/sales?startDate=2026-12-01&endDate=2026-12-10",
+                    JsonNode.class);
 
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
-        JsonNode body = response.getBody();
-        assertNotNull(body);
-        String message = body.get("message").asText();
-        assertEquals("Internal server error.", message);
-        assertFalse(message.contains("SELECT"));
-        assertFalse(message.contains("orders"));
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+            JsonNode body = response.getBody();
+            assertNotNull(body);
+            String message = body.get("message").asText();
+            assertEquals("Internal server error.", message);
+            assertFalse(message.contains("SELECT"));
+            assertFalse(message.contains("orders"));
+        } finally {
+            // 测试故意删表后，用与启动初始化同一套 SQL 脚本恢复数据库，避免影响后续用例
+            ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
+                    new ClassPathResource("sql/h2/schema-h2.sql"),
+                    new ClassPathResource("sql/h2/data-h2.sql"));
+            populator.execute(dataSource);
+        }
     }
 }

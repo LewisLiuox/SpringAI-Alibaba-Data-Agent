@@ -10,16 +10,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 销量统计 HTTP 接口控制器：负责接收请求参数、调用 SalesRepository 并返回 JSON DTO。
+ * 销量统计 HTTP 接口控制器：负责接收请求参数、调用 SalesService 并返回 JSON DTO。
  */
 @RestController
 @RequestMapping("/api/sales")
 public class SalesController {
 
-    private final SalesRepository salesRepository;
+    private final SalesService salesService;
 
-    public SalesController(SalesRepository salesRepository) {
-        this.salesRepository = salesRepository;
+    public SalesController(SalesService salesService) {
+        this.salesService = salesService;
     }
 
     @GetMapping
@@ -28,7 +28,7 @@ public class SalesController {
             @RequestParam LocalDate endDate,
             @RequestParam(defaultValue = "COMPLETED") String status,
             @RequestParam(defaultValue = "COUNT") String sortBy) {
-        List<ProductSales> summaries = salesRepository.findSalesByStatus(status, startDate, endDate, sortBy);
+        List<ProductSales> summaries = salesService.getSales(status, startDate, endDate, sortBy);
         List<ProductSalesResponse> responses = new ArrayList<>();
         for (ProductSales summary : summaries) {
             responses.add(ProductSalesResponse.from(summary));
