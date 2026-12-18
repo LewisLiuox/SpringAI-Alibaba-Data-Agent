@@ -1,8 +1,12 @@
 server:
   port: 8080
 
-# 默认配置：不自动执行建表脚本，连接参数可通过环境变量或 Profile 覆盖
+# 默认配置：不自动执行建表脚本，连接参数可通过环境变量、本地 .env 或 Profile 覆盖
 spring:
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:./sales-practice/.env[.properties]
   datasource:
     url: ${SALES_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/sales_practice?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai}
     username: ${SALES_DATASOURCE_USERNAME:root}
@@ -10,6 +14,24 @@ spring:
   sql:
     init:
       mode: ${SALES_SQL_INIT:never}
+  http:
+    client:
+      connect-timeout: 5s
+      read-timeout: ${DEEPSEEK_READ_TIMEOUT:90s}
+  ai:
+    retry:
+      max-attempts: 2
+    openai:
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+      api-key: ${DEEPSEEK_API_KEY:not-configured}
+      chat:
+        options:
+          model: ${DEEPSEEK_MODEL:deepseek-flash}
+          temperature: 0.1
+          # deepseek-flash 默认开启思考模式；多轮 @Tool 调用直接闭环与提速需显式关闭思考模式
+          extra-body:
+            thinking:
+              type: disabled
 
 # MyBatis 全局配置：自动把数据库下划线列名（如 default_sort_by）映射到 Java 驼峰属性（如 defaultSortBy）
 mybatis:

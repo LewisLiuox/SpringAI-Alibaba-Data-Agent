@@ -11,3 +11,8 @@ target/
 .DS_Store
 Thumbs.db
 *.log
+
+# 本地密钥环境变量文件（只提交模板 .env.example，绝不提交真实 .env）
+.env
+.env.*
+!.env.example
