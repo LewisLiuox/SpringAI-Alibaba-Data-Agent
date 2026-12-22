@@ -7,8 +7,6 @@ import com.example.sales.dto.SqlQueryResult;
 import com.example.sales.dto.TableMetadata;
 import com.example.sales.exception.LlmGatewayException;
 import com.fasterxml.jackson.core.JsonProcessingException;
-
-import org.apache.ibatis.jdbc.SQL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -17,9 +15,6 @@ import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLClientInfoException;
-import java.sql.SQLDataException;
-import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -57,18 +52,11 @@ public class TextToSqlService {
      * 执行完整的动态 Text-to-SQL 闭环。
      */
     public SalesNl2SqlResponse query(String question, LocalDate today) {
-        // TODO 请独立完成 Text-to-SQL 主编排流程：
-        // 1. 判空卫语句：若 question == null || question.isBlank()，抛出 IllegalArgumentException("question must not be blank.")
         if (question == null || question.isBlank()) {
             throw new IllegalArgumentException("question must not be blank.");
         }
 
-        // 2. 准备当前日期：LocalDate referenceDate = today == null ? LocalDate.now() : today;
         LocalDate referenceDate = today == null ? LocalDate.now() : today;
-        // 3. 现场读取白名单 Schema 并排版：
-        //    List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(ALLOWED_TABLES);
-        //    String schemaPrompt = schemaMetadataService.formatPromptSchema(tables);
-
         List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(ALLOWED_TABLES);
         String schemaPrompt = schemaMetadataService.formatPromptSchema(tables);
 

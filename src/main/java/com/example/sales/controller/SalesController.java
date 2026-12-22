@@ -9,13 +9,16 @@ import com.example.sales.dto.SalesQueryIntent;
 import com.example.sales.entity.ProductSales;
 import com.example.sales.service.SalesIntentExtractor;
 import com.example.sales.service.SalesService;
+import com.example.sales.service.SqlStreamService;
 import com.example.sales.service.TextToSqlService;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -31,14 +34,17 @@ public class SalesController {
     private final SalesService salesService;
     private final SalesIntentExtractor salesIntentExtractor;
     private final TextToSqlService textToSqlService;
+    private final SqlStreamService sqlStreamService;
 
     public SalesController(
             SalesService salesService,
             SalesIntentExtractor salesIntentExtractor,
-            TextToSqlService textToSqlService) {
+            TextToSqlService textToSqlService,
+            SqlStreamService sqlStreamService) {
         this.salesService = salesService;
         this.salesIntentExtractor = salesIntentExtractor;
         this.textToSqlService = textToSqlService;
+        this.sqlStreamService = sqlStreamService;
     }
 
     @GetMapping
@@ -76,6 +82,19 @@ public class SalesController {
     public SalesNl2SqlResponse nl2sql(@RequestBody SalesAskRequest request) {
         String question = request == null ? null : request.question();
         return textToSqlService.query(question);
+    }
+
+    @GetMapping("/nl2sql/stream")
+    public SseEmitter streamNl2Sql(
+            @RequestParam String question,
+            @RequestParam(required = false) String runId) {
+        return sqlStreamService.startStream(question, runId);
+    }
+
+    @PostMapping("/nl2sql/stop")
+    public ResponseEntity<Void> stopNl2Sql(@RequestParam String runId) {
+        sqlStreamService.stopStream(runId);
+        return ResponseEntity.noContent().build();
     }
 
     private static List<ProductSalesResponse> toResponses(List<ProductSales> summaries) {

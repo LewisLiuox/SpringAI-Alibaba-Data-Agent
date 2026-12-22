@@ -32,6 +32,11 @@ spring:
           extra-body:
             thinking:
               type: disabled
+      embedding:
+        base-url: ${SILICONFLOW_BASE_URL:https://api.siliconflow.cn}
+        api-key: ${SILICONFLOW_API_KEY:not-configured}
+        options:
+          model: ${SILICONFLOW_EMBEDDING_MODEL:BAAI/bge-m3}
 
 # MyBatis 全局配置：自动把数据库下划线列名（如 default_sort_by）映射到 Java 驼峰属性（如 defaultSortBy）
 mybatis:
