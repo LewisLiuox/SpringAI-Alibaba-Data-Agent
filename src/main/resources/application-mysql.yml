@@ -1,0 +1,15 @@
+# 显式激活 mysql Profile 时使用本机 MySQL 8；密码请通过环境变量或 .env 中的 SALES_DATASOURCE_PASSWORD 提供
+spring:
+  datasource:
+    url: ${SALES_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/sales_practice?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai}
+    username: ${SALES_DATASOURCE_USERNAME:root}
+    password: ${SALES_DATASOURCE_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  sql:
+    init:
+      mode: ${SALES_SQL_INIT:never}
+      schema-locations:
+        - classpath:sql/mysql/schema-mysql.sql
+      data-locations:
+        - classpath:sql/mysql/data-mysql.sql
+      encoding: utf-8

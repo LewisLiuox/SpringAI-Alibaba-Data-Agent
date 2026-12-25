@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import java.util.concurrent.RejectedExecutionException;
+
 /**
  * 全局异常处理器：把后端抛出的各类异常统一翻译成明确的 HTTP 状态码与 ErrorResponse JSON。
  */
@@ -70,6 +72,13 @@ public class GlobalExceptionHandler {
     public ErrorResponse handleLlmGatewayError(RuntimeException e) {
         log.error("LLM service returned an invalid or error response.", e);
         return new ErrorResponse("LLM service returned an invalid response.");
+    }
+
+    @ExceptionHandler(RejectedExecutionException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public ErrorResponse handleRejectedExecution(RejectedExecutionException e) {
+        log.warn("Task rejected due to thread pool saturation: {}", e.getMessage());
+        return new ErrorResponse("Stream service is busy, please retry later.");
     }
 
     @ExceptionHandler(Exception.class)

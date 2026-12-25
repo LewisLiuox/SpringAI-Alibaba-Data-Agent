@@ -19,7 +19,9 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,17 +49,20 @@ class SqlWorkflowEvaluationTest {
         List<EvalCase> cases = buildBenchmarkCases();
         ChatModel promptAwareModel = createPromptAwareModel();
 
-        // 1. 基线对照组：不传 KnowledgeRetrievalService（仅使用默认基础口径）
+        // 1. 基线对照组：关闭 RAG（仅使用默认基础口径）
         SqlWorkflowService withoutRag = new SqlWorkflowService(
                 ChatClient.builder(promptAwareModel),
                 schemaMetadataService,
                 sqlSafetyValidator,
                 readOnlySqlExecutor);
 
-        // 2. 实验组：接入 KnowledgeRetrievalService（用确定性向量桩模拟 BAAI/bge-m3 语义匹配）
+        // 2. 全量塞入对照组：把作用域内全部启用规则不精简地塞进上下文
         KnowledgeRetrievalService ragService = new KnowledgeRetrievalService(
                 createStubEmbeddingModel(),
                 KnowledgeRetrievalService.defaultEntries());
+        String fullActiveEvidence = ragService.formatAllActiveEvidence(SqlWorkflowService.ALLOWED_TABLES);
+
+        // 3. 精简 RAG 实验组：接入 KnowledgeRetrievalService（按语义仅取 Top-3）
         SqlWorkflowService withRag = new SqlWorkflowService(
                 ChatClient.builder(promptAwareModel),
                 schemaMetadataService,
@@ -65,50 +70,88 @@ class SqlWorkflowEvaluationTest {
                 readOnlySqlExecutor,
                 ragService);
 
-        EvalReport baseline = evaluateSuite("NO_RAG", withoutRag, cases);
-        EvalReport ragEnabled = evaluateSuite("WITH_RAG", withRag, cases);
+        EvalReport baseline = evaluateSuite("NO_RAG", withoutRag, cases, null);
+        EvalReport fullRules = evaluateSuite("FULL_RULES", withoutRag, cases, fullActiveEvidence);
+        EvalReport ragEnabled = evaluateSuite("WITH_RAG", withRag, cases, null);
 
-        System.out.printf("=== RAG Evaluation Report ===%n");
-        System.out.printf("%s -> total=%d, evidenceHits=%d, passed=%d, accuracy=%.0f%%, elapsedMs=%d%n",
-                baseline.mode(), baseline.totalCases(), baseline.evidenceHitCount(),
-                baseline.passedCount(), baseline.accuracy() * 100, baseline.elapsedMs());
-        System.out.printf("%s -> total=%d, evidenceHits=%d, passed=%d, accuracy=%.0f%%, elapsedMs=%d%n",
-                ragEnabled.mode(), ragEnabled.totalCases(), ragEnabled.evidenceHitCount(),
-                ragEnabled.passedCount(), ragEnabled.accuracy() * 100, ragEnabled.elapsedMs());
+        printReport(baseline);
+        printReport(fullRules);
+        printReport(ragEnabled);
 
         assertEquals(4, baseline.totalCases());
         assertEquals(2, baseline.evidenceHitCount());
         assertEquals(2, baseline.passedCount());
+        assertEquals(2, baseline.failureCounts().getOrDefault(FailureCategory.MISSING_EVIDENCE, 0));
 
+        assertEquals(4, fullRules.passedCount());
         assertEquals(4, ragEnabled.totalCases());
         assertEquals(4, ragEnabled.evidenceHitCount());
         assertEquals(4, ragEnabled.passedCount());
+        assertEquals(4, ragEnabled.totalLlmCalls());
         assertTrue(ragEnabled.accuracy() > baseline.accuracy());
+        assertTrue(ragEnabled.totalEvidenceChars() < fullRules.totalEvidenceChars());
+    }
+
+    private static void printReport(EvalReport report) {
+        System.out.printf("=== %s === total=%d, evidenceHits=%d, passed=%d, accuracy=%.0f%%, llmCalls=%d, evidenceChars=%d, elapsedMs=%d, failures=%s%n",
+                report.mode(), report.totalCases(), report.evidenceHitCount(),
+                report.passedCount(), report.accuracy() * 100,
+                report.totalLlmCalls(), report.totalEvidenceChars(), report.elapsedMs(),
+                report.failureCounts());
     }
 
     /**
-     * 核心评测循环（卫语句与起始计时已搭好，请补全逐题运行、口径命中判断与正确性统计）。
+     * 评测核心循环：统一收集口径命中、正确性、失败原因分类、LLM 调用次数与上下文字符长度。
      */
-    EvalReport evaluateSuite(String mode, SqlWorkflowService service, List<EvalCase> cases) {
+    EvalReport evaluateSuite(
+            String mode,
+            SqlWorkflowService service,
+            List<EvalCase> cases,
+            String fixedEvidence) {
         if (cases == null || cases.isEmpty()) {
-            return new EvalReport(mode, 0, 0, 0, 0L);
+            return new EvalReport(mode, 0, 0, 0, 0, 0, 0L, Map.of());
         }
         long startNanos = System.nanoTime();
         int evidenceHitCount = 0;
         int passedCount = 0;
+        int totalLlmCalls = 0;
+        int totalEvidenceChars = 0;
+        Map<FailureCategory, Integer> failures = new EnumMap<>(FailureCategory.class);
 
         for (EvalCase evalCase : cases) {
-            SqlWorkflowState state = service.run(evalCase.question(), LocalDate.of(2026, 12, 22), 2);
-            if (evalCase.matchesEvidence(state)) {
+            SqlWorkflowState state = fixedEvidence == null
+                    ? service.run(evalCase.question(), LocalDate.of(2026, 12, 22), 2)
+                    : service.runWithFixedEvidence(evalCase.question(), LocalDate.of(2026, 12, 22), 2, fixedEvidence);
+            totalLlmCalls += state.getLlmCallCount();
+            totalEvidenceChars += state.getEvidence() == null ? 0 : state.getEvidence().length();
+
+            boolean evidenceOk = evalCase.matchesEvidence(state);
+            if (evidenceOk) {
                 evidenceHitCount++;
             }
-            if (state.getStatus() == evalCase.expectedStatus()
-                    && evalCase.resultVerifier().test(state)) {
+            if (state.getStatus() == evalCase.expectedStatus() && evalCase.resultVerifier().test(state)) {
                 passedCount++;
+            } else {
+                FailureCategory category = classifyFailure(state, evalCase, evidenceOk);
+                failures.merge(category, 1, Integer::sum);
             }
         }
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
-        return new EvalReport(mode, cases.size(), evidenceHitCount, passedCount, elapsedMs);
+        return new EvalReport(mode, cases.size(), evidenceHitCount, passedCount,
+                totalLlmCalls, totalEvidenceChars, elapsedMs, Map.copyOf(failures));
+    }
+
+    private static FailureCategory classifyFailure(
+            SqlWorkflowState state,
+            EvalCase evalCase,
+            boolean evidenceOk) {
+        if (state.getStatus() != evalCase.expectedStatus()) {
+            return FailureCategory.WRONG_STATUS;
+        }
+        if (!evidenceOk) {
+            return FailureCategory.MISSING_EVIDENCE;
+        }
+        return FailureCategory.WRONG_RESULT;
     }
 
     private static List<EvalCase> buildBenchmarkCases() {
@@ -251,12 +294,21 @@ class SqlWorkflowEvaluationTest {
         }
     }
 
+    enum FailureCategory {
+        WRONG_STATUS,
+        MISSING_EVIDENCE,
+        WRONG_RESULT
+    }
+
     record EvalReport(
             String mode,
             int totalCases,
             int evidenceHitCount,
             int passedCount,
-            long elapsedMs
+            int totalLlmCalls,
+            int totalEvidenceChars,
+            long elapsedMs,
+            Map<FailureCategory, Integer> failureCounts
     ) {
         double accuracy() {
             return totalCases == 0 ? 0.0 : (double) passedCount / totalCases;

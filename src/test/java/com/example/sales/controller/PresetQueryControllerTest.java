@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 预设查询全链路 HTTP 集成测试：验证分页、增删改查、JSON 反序列化、400/404 映射以及批量事务回滚。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "sales.auth.enabled=false")
 @ActiveProfiles("h2")
 class PresetQueryControllerTest {
 

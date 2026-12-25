@@ -1,5 +1,6 @@
 package com.example.sales.service;
 
+import com.alibaba.druid.DbType;
 import com.example.sales.dto.SqlQueryResult;
 import org.springframework.stereotype.Service;
 
@@ -29,6 +30,7 @@ public class ReadOnlySqlExecutor {
 
     private final DataSource dataSource;
     private final SqlSafetyValidator sqlSafetyValidator;
+    private volatile DbType cachedDbType;
 
     public ReadOnlySqlExecutor(DataSource dataSource, SqlSafetyValidator sqlSafetyValidator) {
         this.dataSource = dataSource;
@@ -39,7 +41,7 @@ public class ReadOnlySqlExecutor {
      * 安全校验并只读执行一条模型生成的查询 SQL。
      */
     public SqlQueryResult execute(String sql, Collection<String> allowedTables) {
-        sqlSafetyValidator.validateOrThrow(sql, allowedTables);
+        sqlSafetyValidator.validateOrThrow(sql, allowedTables, resolveDbType());
 
         try (Connection conn = dataSource.getConnection()) {
             boolean originalReadOnly = conn.isReadOnly();
@@ -85,5 +87,24 @@ public class ReadOnlySqlExecutor {
             rows.add(row);
         }
         return new SqlQueryResult(columns, rows);
+    }
+
+    /**
+     * 从当前数据源元数据识别 SQL 方言（首次探测后缓存），让 Druid AST 按对应数据库规则校验。
+     */
+    private DbType resolveDbType() {
+        DbType existing = cachedDbType;
+        if (existing != null) {
+            return existing;
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            String product = conn.getMetaData().getDatabaseProductName();
+            String lower = product == null ? "" : product.toLowerCase(Locale.ROOT);
+            DbType detected = lower.contains("mysql") ? DbType.mysql : DbType.h2;
+            cachedDbType = detected;
+            return detected;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to detect database dialect: " + e.getMessage(), e);
+        }
     }
 }

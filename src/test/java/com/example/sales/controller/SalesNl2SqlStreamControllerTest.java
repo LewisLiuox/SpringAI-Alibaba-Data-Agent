@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
  * 阶段 6 第 2 节真实 HTTP SSE 流式接口集成测试：
  * 验证 progress -> result -> complete 事件流、/stop 主动停止取消，以及客户端断开连接后的清理与中断。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "sales.auth.enabled=false")
 @ActiveProfiles("h2")
 class SalesNl2SqlStreamControllerTest {
 

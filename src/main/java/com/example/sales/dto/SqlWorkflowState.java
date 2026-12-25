@@ -31,6 +31,10 @@ public class SqlWorkflowState {
     private String message;
     private SqlQueryResult queryResult;
     private SqlWorkflowStatus status;
+    private int llmCallCount;
+    private int promptTokens;
+    private int completionTokens;
+    private long totalElapsedMs;
     private final List<String> trace = new ArrayList<>();
 
     public SqlWorkflowState(String question, LocalDate referenceDate, int maxRetries) {
@@ -160,6 +164,32 @@ public class SqlWorkflowState {
 
     public void setStatus(SqlWorkflowStatus status) {
         this.status = status;
+    }
+
+    public int getLlmCallCount() {
+        return llmCallCount;
+    }
+
+    public int getPromptTokens() {
+        return promptTokens;
+    }
+
+    public int getCompletionTokens() {
+        return completionTokens;
+    }
+
+    public long getTotalElapsedMs() {
+        return totalElapsedMs;
+    }
+
+    public void setTotalElapsedMs(long totalElapsedMs) {
+        this.totalElapsedMs = totalElapsedMs;
+    }
+
+    public void recordLlmUsage(int promptTokens, int completionTokens) {
+        this.llmCallCount++;
+        this.promptTokens += Math.max(0, promptTokens);
+        this.completionTokens += Math.max(0, completionTokens);
     }
 
     public List<String> getTrace() {

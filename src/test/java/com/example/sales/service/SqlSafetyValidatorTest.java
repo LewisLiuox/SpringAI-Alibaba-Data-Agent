@@ -1,5 +1,6 @@
 package com.example.sales.service;
 
+import com.alibaba.druid.DbType;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -92,11 +93,40 @@ class SqlSafetyValidatorTest {
     }
 
     @Test
+    void rejectsMySqlLockingAndOutfileClausesAndAllowsBackticks() {
+        String validMySqlJoin = """
+                SELECT p.goods_name, SUM(oi.quantity) AS total_count
+                FROM `orders` o
+                JOIN `order_items` oi ON o.id = oi.order_id
+                JOIN `products` p ON oi.product_id = p.id
+                WHERE o.status = 'COMPLETED'
+                GROUP BY p.id, p.goods_name
+                LIMIT 10
+                """;
+        assertTrue(validator.findValidationError(validMySqlJoin, ALLOWED_TABLES, DbType.mysql).isEmpty());
+
+        assertMySqlErrorContains("SELECT * FROM `orders` FOR UPDATE", "FOR UPDATE");
+        assertMySqlErrorContains("SELECT * FROM `orders` FOR SHARE", "FOR SHARE");
+        assertMySqlErrorContains("SELECT * FROM `orders` LOCK IN SHARE MODE", "LOCK IN SHARE MODE");
+        assertMySqlErrorContains("SELECT * FROM `orders` INTO OUTFILE '/tmp/orders.csv'", "INTO");
+        // Druid 1.2.22 在语法解析阶段即拒绝 MySQL INTO DUMPFILE 写法，同样会被安全拦截
+        assertMySqlErrorContains("SELECT * FROM `orders` INTO DUMPFILE '/tmp/orders.bin'", "invalid syntax");
+        assertMySqlErrorContains("SELECT * FROM mysql.user", "mysql.user");
+    }
+
+    @Test
     void validateOrThrowRejectsDangerousSqlAndEmptyAllowlist() {
         assertThrows(IllegalArgumentException.class,
                 () -> validator.validateOrThrow("DELETE FROM orders", ALLOWED_TABLES));
         assertThrows(IllegalArgumentException.class,
                 () -> validator.findValidationError("SELECT * FROM orders", List.of()));
+    }
+
+    private void assertMySqlErrorContains(String sql, String expectedFragment) {
+        Optional<String> error = validator.findValidationError(sql, ALLOWED_TABLES, DbType.mysql);
+        assertTrue(error.isPresent(), "Expected MySQL validation error for SQL: " + sql);
+        assertTrue(error.get().contains(expectedFragment),
+                "Expected error containing '" + expectedFragment + "', actual: " + error.get());
     }
 
     private void assertErrorContains(String sql, String expectedFragment) {

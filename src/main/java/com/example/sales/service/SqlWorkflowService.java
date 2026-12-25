@@ -7,6 +7,7 @@ import com.example.sales.dto.SqlStreamEvent;
 import com.example.sales.dto.SqlWorkflowState;
 import com.example.sales.dto.TableMetadata;
 import com.example.sales.exception.LlmGatewayException;
+import com.example.sales.security.AuthContextHolder;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,6 +95,23 @@ public class SqlWorkflowService {
     }
 
     /**
+     * 评测对照专用：绕过动态 RAG 检索，直接注入固定口径文本（如 NO_RAG 或 FULL_RULES），用于同一组问题对比。
+     */
+    SqlWorkflowState runWithFixedEvidence(String question, LocalDate today, int maxRetries, String fixedEvidence) {
+        if (question == null || question.isBlank()) {
+            throw new IllegalArgumentException("question must not be blank.");
+        }
+        if (maxRetries < 0) {
+            throw new IllegalArgumentException("maxRetries must not be negative.");
+        }
+        LocalDate referenceDate = today == null ? LocalDate.now() : today;
+        SqlWorkflowState state = new SqlWorkflowState(question, referenceDate, maxRetries);
+        state.setEvidence(fixedEvidence == null ? KnowledgeRetrievalService.DEFAULT_EVIDENCE : fixedEvidence);
+        executeGraphLoop(state);
+        return state;
+    }
+
+    /**
      * 核心状态流转循环：串联“准备上下文 -> 生成/修复 SQL -> 安全校验与执行 -> 成功/拒答/重试/熔断收口”。
      */
     void executeGraphLoop(SqlWorkflowState state) {
@@ -152,19 +170,33 @@ public class SqlWorkflowService {
             }
         } finally {
             long totalMs = (System.nanoTime() - workflowStartNanos) / 1_000_000;
-            log.info("Workflow finished: runId={}, status={}, retryCount={}, elapsedMs={}, trace={}",
-                    state.getRunId(), state.getStatus(), state.getRetryCount(), totalMs, state.getTrace());
+            state.setTotalElapsedMs(totalMs);
+            log.info("Workflow finished: runId={}, status={}, retryCount={}, llmCalls={}, promptTokens={}, completionTokens={}, elapsedMs={}, trace={}",
+                    state.getRunId(),
+                    state.getStatus(),
+                    state.getRetryCount(),
+                    state.getLlmCallCount(),
+                    state.getPromptTokens(),
+                    state.getCompletionTokens(),
+                    totalMs,
+                    state.getTrace());
         }
     }
 
     private void prepareContextNode(SqlWorkflowState state) {
         long startNanos = System.nanoTime();
-        List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(ALLOWED_TABLES);
+        List<String> allowedTables = AuthContextHolder.resolveAllowedTables(ALLOWED_TABLES);
+        List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(allowedTables);
         state.setSchemaPrompt(schemaMetadataService.formatPromptSchema(tables));
-        String evidence = knowledgeRetrievalService == null
-                ? KnowledgeRetrievalService.DEFAULT_EVIDENCE
-                : knowledgeRetrievalService.retrieveEvidence(state.getQuestion(), ALLOWED_TABLES);
-        state.setEvidence(evidence);
+        String evidence;
+        if (state.getEvidence() != null) {
+            evidence = state.getEvidence();
+        } else {
+            evidence = knowledgeRetrievalService == null
+                    ? KnowledgeRetrievalService.defaultEvidenceFor(allowedTables)
+                    : knowledgeRetrievalService.retrieveEvidence(state.getQuestion(), allowedTables);
+            state.setEvidence(evidence);
+        }
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
         log.info("Workflow context prepared: runId={}, tables={}, evidenceChars={}, elapsedMs={}",
                 state.getRunId(), tables.size(), evidence.length(), elapsedMs);
@@ -193,6 +225,7 @@ public class SqlWorkflowService {
         }
 
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+        recordTokenUsage(state, responseEntity.response());
         GeneratedSqlPlan plan = responseEntity.entity();
         int attempt = state.getRetryCount() + 1;
         logLlmAttempt(state.getRunId(), attempt, responseEntity.response(), plan, elapsedMs);
@@ -212,7 +245,8 @@ public class SqlWorkflowService {
 
     private Optional<String> validateAndExecuteNode(SqlWorkflowState state) {
         long startNanos = System.nanoTime();
-        Optional<String> validationError = sqlSafetyValidator.findValidationError(state.getCurrentSql(), ALLOWED_TABLES);
+        List<String> allowedTables = AuthContextHolder.resolveAllowedTables(ALLOWED_TABLES);
+        Optional<String> validationError = sqlSafetyValidator.findValidationError(state.getCurrentSql(), allowedTables);
         if (validationError.isPresent()) {
             long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
             log.warn("SQL safety check failed: runId={}, retry={}, elapsedMs={}, reason={}",
@@ -223,7 +257,7 @@ public class SqlWorkflowService {
         }
 
         try {
-            SqlQueryResult result = readOnlySqlExecutor.execute(state.getCurrentSql(), ALLOWED_TABLES);
+            SqlQueryResult result = readOnlySqlExecutor.execute(state.getCurrentSql(), allowedTables);
             long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
             log.info("SQL executed: runId={}, retry={}, rows={}, elapsedMs={}",
                     state.getRunId(), state.getRetryCount(), result.rows().size(), elapsedMs);
@@ -239,6 +273,15 @@ public class SqlWorkflowService {
             state.emitProgress("EXECUTE_FAILED", e.getMessage(), state.getCurrentSql());
             return Optional.of(e.getMessage());
         }
+    }
+
+    private static void recordTokenUsage(SqlWorkflowState state, ChatResponse response) {
+        Usage usage = (response == null || response.getMetadata() == null)
+                ? null
+                : response.getMetadata().getUsage();
+        int promptTokens = (usage == null || usage.getPromptTokens() == null) ? 0 : usage.getPromptTokens();
+        int completionTokens = (usage == null || usage.getCompletionTokens() == null) ? 0 : usage.getCompletionTokens();
+        state.recordLlmUsage(promptTokens, completionTokens);
     }
 
     private static void logLlmAttempt(

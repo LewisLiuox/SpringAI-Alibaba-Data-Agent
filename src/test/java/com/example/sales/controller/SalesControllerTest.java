@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 启动完整 Spring Boot + 内嵌 Tomcat + h2 Profile（自动执行 schema-h2.sql 与 data-h2.sql），
  * 发真实 HTTP 请求验证 GET /api/sales 的 200 / 400 / 500 契约。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "sales.auth.enabled=false")
 @ActiveProfiles("h2")
 class SalesControllerTest {
 

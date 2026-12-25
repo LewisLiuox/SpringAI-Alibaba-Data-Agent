@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
  * 仅用 @MockitoBean 替身模拟最底层的 ChatModel（不连外部大模型），
  * 真实走通 SalesController -> TextToSqlService -> SchemaMetadataService -> SqlSafetyValidator -> ReadOnlySqlExecutor -> H2 -> GlobalExceptionHandler。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "sales.auth.enabled=false")
 @ActiveProfiles("h2")
 class SalesNl2SqlControllerTest {
 

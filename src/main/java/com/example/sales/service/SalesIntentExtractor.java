@@ -29,6 +29,13 @@ public class SalesIntentExtractor {
     }
 
     public SalesQueryIntent extract(String question, LocalDate today) {
+        return extractWithTrace(question, today).intent();
+    }
+
+    /**
+     * 执行意图抽取并返回含工具调用次数、Token 消耗与耗时的完整观测轨迹（供 Skill 评测使用）。
+     */
+    public IntentExtractionTrace extractWithTrace(String question, LocalDate today) {
         if (question == null || question.isBlank()) {
             throw new IllegalArgumentException("question must not be blank.");
         }
@@ -68,7 +75,21 @@ public class SalesIntentExtractor {
         if (intent == null || intent.action() == null) {
             throw new LlmGatewayException("LLM returned an empty or incomplete intent.");
         }
-        return intent;
+        Usage usage = (result.response() == null || result.response().getMetadata() == null)
+                ? null
+                : result.response().getMetadata().getUsage();
+        int promptTokens = (usage == null || usage.getPromptTokens() == null) ? 0 : usage.getPromptTokens();
+        int completionTokens = (usage == null || usage.getCompletionTokens() == null) ? 0 : usage.getCompletionTokens();
+        return new IntentExtractionTrace(intent, tools.getCallCount(), promptTokens, completionTokens, elapsedMs);
+    }
+
+    public record IntentExtractionTrace(
+            SalesQueryIntent intent,
+            int toolCalls,
+            int promptTokens,
+            int completionTokens,
+            long elapsedMs
+    ) {
     }
 
     static boolean hasCause(Throwable throwable, Class<? extends Throwable> targetType) {

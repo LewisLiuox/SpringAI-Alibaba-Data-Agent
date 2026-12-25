@@ -6,6 +6,7 @@ import com.example.sales.dto.SalesNl2SqlResponse;
 import com.example.sales.dto.SqlQueryResult;
 import com.example.sales.dto.TableMetadata;
 import com.example.sales.exception.LlmGatewayException;
+import com.example.sales.security.AuthContextHolder;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,7 +58,8 @@ public class TextToSqlService {
         }
 
         LocalDate referenceDate = today == null ? LocalDate.now() : today;
-        List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(ALLOWED_TABLES);
+        List<String> allowedTables = AuthContextHolder.resolveAllowedTables(ALLOWED_TABLES);
+        List<TableMetadata> tables = schemaMetadataService.loadAllowedTables(allowedTables);
         String schemaPrompt = schemaMetadataService.formatPromptSchema(tables);
 
         GeneratedSqlPlan plan = generateSqlPlan(question, schemaPrompt, referenceDate);
@@ -69,7 +71,7 @@ public class TextToSqlService {
                 throw new LlmGatewayException("LLM returns an Empty SQL.");
             }
             try {
-                SqlQueryResult result = readOnlySqlExecutor.execute(plan.sql(), ALLOWED_TABLES);
+                SqlQueryResult result = readOnlySqlExecutor.execute(plan.sql(), allowedTables);
                 return SalesNl2SqlResponse.ofExecute(plan.sql(), result);
             } catch (IllegalArgumentException | IllegalStateException e) {
                 log.error("Generated SQL failed validation or execution. sql={}", plan.sql(), e);

@@ -3,20 +3,30 @@ package com.example.sales.service;
 import com.example.sales.dto.SqlStreamEvent;
 import com.example.sales.dto.SqlWorkflowState;
 import com.example.sales.dto.SqlWorkflowStatus;
+import com.example.sales.security.AuthContextHolder;
+import com.example.sales.security.AuthPrincipal;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.net.ContentHandler;
 import java.time.LocalDate;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 阶段 6 第 2 节 SSE 流式管理服务（对照原项目 GraphServiceImpl）：
@@ -27,6 +37,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class SqlStreamService {
 
     private static final long DEFAULT_TIMEOUT_MS = 120_000L;
+    static final int CORE_POOL_SIZE = 4;
+    static final int MAX_POOL_SIZE = 8;
+    static final int QUEUE_CAPACITY = 16;
+    static final long KEEP_ALIVE_SECONDS = 60L;
+    static final String THREAD_NAME_PREFIX = "nl2sql-stream-";
     private static final Logger log = LoggerFactory.getLogger(SqlStreamService.class);
 
     private final SqlWorkflowService sqlWorkflowService;
@@ -36,13 +51,36 @@ public class SqlStreamService {
 
     @Autowired
     public SqlStreamService(SqlWorkflowService sqlWorkflowService) {
-        this(sqlWorkflowService, DEFAULT_TIMEOUT_MS, Executors.newCachedThreadPool());
+        this(sqlWorkflowService, DEFAULT_TIMEOUT_MS, createStreamExecutor());
     }
 
     SqlStreamService(SqlWorkflowService sqlWorkflowService, long emitterTimeoutMs, ExecutorService executorService) {
         this.sqlWorkflowService = sqlWorkflowService;
         this.emitterTimeoutMs = emitterTimeoutMs;
         this.executorService = executorService;
+    }
+
+    /**
+     * 创建受控的有界自定义线程池（核心 4、最大 8、有界队列 16、空闲回收 60s、AbortPolicy 快速拒绝）。
+     */
+    static ExecutorService createStreamExecutor() {
+        return new ThreadPoolExecutor(
+                CORE_POOL_SIZE,
+                MAX_POOL_SIZE,
+                KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(QUEUE_CAPACITY),
+                createNamedThreadFactory(),
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private static ThreadFactory createNamedThreadFactory() {
+        AtomicInteger threadNumber = new AtomicInteger(1);
+        return runnable -> {
+            Thread thread = new Thread(runnable, THREAD_NAME_PREFIX + threadNumber.getAndIncrement());
+            thread.setDaemon(false);
+            return thread;
+        };
     }
 
     /**
@@ -67,11 +105,57 @@ public class SqlStreamService {
         emitter.onTimeout(() -> cleanupSession(runId, true));
         emitter.onError(ex -> cleanupSession(runId, true));
 
-        log.info("SSE stream started: runId={}, activeStreams={}", runId, activeStreams.size());
-        // 立刻发送首帧 CONNECTED，让客户端第一时间拿到本次运行 runId（便于随时调 /stop）
-        sendEvent(session, SqlStreamEvent.progress(runId, "CONNECTED", 0, "Stream connected.", null));
-        executorService.submit(() -> runWorkflowAsync(session, question));
-        return emitter;
+        String previousRunId = MDC.get("runId");
+        MDC.put("runId", runId);
+        try {
+            log.info("SSE stream started: runId={}, activeStreams={}", runId, activeStreams.size());
+            try {
+                executorService.submit(wrapWithContext(() -> runWorkflowAsync(session, question)));
+            } catch (RejectedExecutionException e) {
+                cleanupRejectedSession(runId, session);
+                throw e;
+            }
+            return emitter;
+        } finally {
+            restoreMdcRunId(previousRunId);
+        }
+    }
+
+    /**
+     * 跨线程上下文装饰器：提交前在调用线程拍下 MDC（runId）与 AuthContextHolder（AuthPrincipal）快照，
+     * 工作线程执行前装入、执行完（含异常时）在 finally 中双双清理，防止丢失或越权串号。
+     */
+    static Runnable wrapWithContext(Runnable task) {
+        Map<String, String> parentcontext = MDC.getCopyOfContextMap();
+        AuthPrincipal principal = AuthContextHolder.get();
+
+        return () ->{
+            if (parentcontext != null) {
+                MDC.setContextMap(parentcontext);
+            }
+            else{
+                MDC.clear();
+                
+            }
+            AuthContextHolder.set(principal);
+            try{task.run();}
+            finally{AuthContextHolder.clear();MDC.clear();}
+        };
+    }
+
+    /**
+     * 兼容历史测试入口：直接复用统一的 wrapWithContext 装饰器。
+     */
+    static Runnable wrapWithMdc(Runnable task) {
+        return wrapWithContext(task);
+    }
+
+    private static void restoreMdcRunId(String previousRunId) {
+        if (previousRunId == null) {
+            MDC.remove("runId");
+        } else {
+            MDC.put("runId", previousRunId);
+        }
     }
 
     /**
@@ -95,6 +179,8 @@ public class SqlStreamService {
      */
     void runWorkflowAsync(StreamSession session, String question) {
         try {
+            // 线程真正开始执行后再发送 CONNECTED，避免提交被拒绝时产生假连接或跨线程写乱序
+            sendEvent(session, SqlStreamEvent.progress(session.runId(), "CONNECTED", 0, "Stream connected.", null));
             SqlWorkflowState state = sqlWorkflowService.run(
                     question,
                     LocalDate.now(),
@@ -205,9 +291,25 @@ public class SqlStreamService {
         }
     }
 
+    private void cleanupRejectedSession(String runId, StreamSession session) {
+        activeStreams.remove(runId, session);
+        session.markClosed();
+        log.warn("SSE stream rejected due to thread pool saturation: runId={}, activeStreams={}",
+                runId, activeStreams.size());
+    }
+
     @PreDestroy
     void shutdown() {
-        executorService.shutdownNow();
+        executorService.shutdown();
+        try {
+            if (!executorService.awaitTermination(10, TimeUnit.SECONDS)) {
+                log.warn("Stream executor did not terminate within 10s, forcing shutdown.");
+                executorService.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            executorService.shutdownNow();
+        }
     }
 
     static final class StreamSession {

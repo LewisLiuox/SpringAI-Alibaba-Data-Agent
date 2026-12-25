@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
  * POST /api/sales/ask 离线集成测试：用 @MockitoBean 替身模拟大模型各种返回与故障，
  * 真实走通 Controller -> SalesService -> JdbcSalesRepository -> H2 -> GlobalExceptionHandler 全链路。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "sales.auth.enabled=false")
 @ActiveProfiles("h2")
 class SalesAskControllerTest {
 

@@ -1,0 +1,4 @@
+# 显式激活 redis Profile 时启用 PresetQuery Redis 缓存（兼容本机 Redis 3.0.504 RESP2 协议）
+sales:
+  cache:
+    enabled: true

@@ -14,6 +14,11 @@ spring:
   sql:
     init:
       mode: ${SALES_SQL_INIT:never}
+  data:
+    redis:
+      host: ${SALES_REDIS_HOST:127.0.0.1}
+      port: ${SALES_REDIS_PORT:6379}
+      timeout: 2s
   http:
     client:
       connect-timeout: 5s
@@ -42,3 +47,18 @@ spring:
 mybatis:
   configuration:
     map-underscore-to-camel-case: true
+
+# 业务缓存开关（默认关闭，保持离线单测纯净；显式激活 redis Profile 后启用）
+sales:
+  cache:
+    enabled: ${SALES_CACHE_ENABLED:false}
+  auth:
+    enabled: ${SALES_AUTH_ENABLED:true}
+    catalog-key: ${SALES_CATALOG_API_KEY:catalog-key-dev}
+    analyst-key: ${SALES_ANALYST_API_KEY:analyst-key-dev}
+    admin-key: ${SALES_ADMIN_API_KEY:admin-key-dev}
+
+# 在每行日志级别后自动附加当前线程 MDC 中的 runId（未设置时显示 -）
+logging:
+  pattern:
+    level: "%5p [runId=%X{runId:--}]"

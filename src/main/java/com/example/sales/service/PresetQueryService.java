@@ -3,6 +3,10 @@ package com.example.sales.service;
 import com.example.sales.entity.PresetQuery;
 import com.example.sales.exception.ResourceNotFoundException;
 import com.example.sales.mapper.PresetQueryMapper;
+import com.example.sales.service.PresetQueryCache.CacheLookup;
+import com.example.sales.service.PresetQueryCache.LookupStatus;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,9 +20,21 @@ import java.util.List;
 public class PresetQueryService {
 
     private final PresetQueryMapper presetQueryMapper;
+    private final PresetQueryCache presetQueryCache;
 
+    // 保留旧 1 参构造，兼容纯单元测试直接 new PresetQueryService(mapper)
     public PresetQueryService(PresetQueryMapper presetQueryMapper) {
+        this(presetQueryMapper, (PresetQueryCache) null);
+    }
+
+    @Autowired
+    public PresetQueryService(PresetQueryMapper presetQueryMapper, ObjectProvider<PresetQueryCache> cacheProvider) {
+        this(presetQueryMapper, cacheProvider.getIfAvailable());
+    }
+
+    public PresetQueryService(PresetQueryMapper presetQueryMapper, PresetQueryCache presetQueryCache) {
         this.presetQueryMapper = presetQueryMapper;
+        this.presetQueryCache = presetQueryCache;
     }
 
     public List<PresetQuery> list(boolean activeOnly, int page, int size) {
@@ -40,9 +56,24 @@ public class PresetQueryService {
         if (id == null) {
             throw new IllegalArgumentException("id must not be null.");
         }
+        if (presetQueryCache != null) {
+            CacheLookup lookup = presetQueryCache.get(id);
+            if (lookup.status() == LookupStatus.HIT) {
+                return lookup.value();
+            }
+            if (lookup.status() == LookupStatus.NULL_MARKER) {
+                throw new ResourceNotFoundException("Preset query not found: " + id);
+            }
+        }
         PresetQuery found = presetQueryMapper.selectById(id);
         if (found == null) {
+            if (presetQueryCache != null) {
+                presetQueryCache.putNull(id);
+            }
             throw new ResourceNotFoundException("Preset query not found: " + id);
+        }
+        if (presetQueryCache != null) {
+            presetQueryCache.put(found);
         }
         return found;
     }
@@ -88,6 +119,9 @@ public class PresetQueryService {
         if (updated == 0) {
             throw new ResourceNotFoundException("Preset query not found: " + id);
         }
+        if (presetQueryCache != null) {
+            presetQueryCache.evict(id);
+        }
         return getById(id);
     }
 
@@ -98,6 +132,9 @@ public class PresetQueryService {
         int deleted = presetQueryMapper.deleteById(id);
         if (deleted == 0) {
             throw new ResourceNotFoundException("Preset query not found: " + id);
+        }
+        if (presetQueryCache != null) {
+            presetQueryCache.evict(id);
         }
     }
 
@@ -110,6 +147,9 @@ public class PresetQueryService {
         List<PresetQuery> saved = new ArrayList<>();
         for (PresetQuery item : items) {
             saved.add(create(item));
+        }
+        if (presetQueryCache != null) {
+            presetQueryCache.evictAll();
         }
         return saved;
     }

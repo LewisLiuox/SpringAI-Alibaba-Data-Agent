@@ -91,13 +91,41 @@ public class KnowledgeRetrievalService {
             List<RetrievedKnowledge> hits = search(question, allowedTables, DEFAULT_TOP_K, DEFAULT_MIN_SCORE);
             if (hits.isEmpty()) {
                 log.info("No knowledge entries met minScore={}; using default evidence.", DEFAULT_MIN_SCORE);
-                return DEFAULT_EVIDENCE;
+                return defaultEvidenceFor(allowedTables);
             }
-            return formatEvidence(hits);
+            List<KnowledgeEntry> matched = new ArrayList<>(hits.size());
+            for (RetrievedKnowledge hit : hits) {
+                matched.add(hit.entry());
+            }
+            return formatEntries(matched);
         } catch (RuntimeException e) {
             log.warn("RAG knowledge retrieval failed; falling back to default evidence.", e);
-            return DEFAULT_EVIDENCE;
+            return defaultEvidenceFor(allowedTables);
         }
+    }
+
+    /**
+     * 评测对照专用：不经向量精简，直接拼出当前作用域内全部启用口径（用于量化对比上下文精简的 Token 节省）。
+     */
+    public String formatAllActiveEvidence(List<String> allowedTables) {
+        List<KnowledgeEntry> activeEntries = new ArrayList<>();
+        for (KnowledgeEntry entry : entries) {
+            if (entry.active() && isAllowedForTables(entry, allowedTables)) {
+                activeEntries.add(entry);
+            }
+        }
+        return activeEntries.isEmpty() ? defaultEvidenceFor(allowedTables) : formatEntries(activeEntries);
+    }
+
+    static String defaultEvidenceFor(List<String> allowedTables) {
+        if (allowedTables != null) {
+            for (String table : allowedTables) {
+                if ("orders".equalsIgnoreCase(table)) {
+                    return DEFAULT_EVIDENCE;
+                }
+            }
+        }
+        return "当前授权范围内无关联订单业务口径规则，请严格基于已授权的表结构生成只读查询。";
     }
 
     private synchronized void ensureEntriesEmbedded() {
@@ -154,10 +182,10 @@ public class KnowledgeRetrievalService {
         return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
     }
 
-    private static String formatEvidence(List<RetrievedKnowledge> hits) {
+    private static String formatEntries(List<KnowledgeEntry> selected) {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < hits.size(); i++) {
-            KnowledgeEntry entry = hits.get(i).entry();
+        for (int i = 0; i < selected.size(); i++) {
+            KnowledgeEntry entry = selected.get(i);
             if (i > 0) {
                 sb.append("\n");
             }

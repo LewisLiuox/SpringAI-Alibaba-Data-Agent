@@ -3,8 +3,6 @@ package com.example.sales.service;
 import com.example.sales.dto.ColumnMetadata;
 import com.example.sales.dto.ForeignKeyMetadata;
 import com.example.sales.dto.TableMetadata;
-
-import org.springframework.jdbc.core.metadata.TableMetaDataContext;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -58,6 +56,8 @@ public class SchemaMetadataService {
             DatabaseMetaData metaData = conn.getMetaData();
             String catalog = conn.getCatalog();
             String schema = conn.getSchema();
+            // 动态读取当前数据库方言的标识符引号（H2 返回双引号 "，MySQL 默认返回反引号 `）
+            String identifierQuote = resolveIdentifierQuote(metaData);
 
             // 1. 先定位数据库里的真实表名（兼容 H2 默认大写与 MySQL 小写）
             Map<String, String> actualTableNames = findMatchingActualTableNames(metaData, catalog, schema, normalizedAllowed);
@@ -69,7 +69,7 @@ public class SchemaMetadataService {
                     throw new IllegalArgumentException("Allowed table not found in database: " + normalizedName);
                 }
                 Set<String> primaryKeys = loadPrimaryKeys(metaData, catalog, schema, actualTableName);
-                List<ColumnMetadata> columns = loadColumns(conn, metaData, catalog, schema, actualTableName, primaryKeys);
+                List<ColumnMetadata> columns = loadColumns(conn, metaData, catalog, schema, actualTableName, primaryKeys, identifierQuote);
                 List<ForeignKeyMetadata> foreignKeys = loadForeignKeys(metaData, catalog, schema, actualTableName);
                 result.add(new TableMetadata(normalizedName, columns, foreignKeys));
             }
@@ -166,7 +166,8 @@ public class SchemaMetadataService {
             String catalog,
             String schema,
             String actualTableName,
-            Set<String> primaryKeys) throws SQLException {
+            Set<String> primaryKeys,
+            String identifierQuote) throws SQLException {
         List<ColumnMetadata> columns = new ArrayList<>();
         try (ResultSet rs = metaData.getColumns(catalog, schema, actualTableName, "%")) {
             while (rs.next()) {
@@ -178,7 +179,7 @@ public class SchemaMetadataService {
                         rs.getInt("DECIMAL_DIGITS"));
                 boolean nullable = rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls;
                 boolean isPrimaryKey = primaryKeys.contains(normalizedColName);
-                List<String> samples = loadDistinctSamples(conn, actualTableName, actualColName);
+                List<String> samples = loadDistinctSamples(conn, actualTableName, actualColName, identifierQuote);
                 columns.add(new ColumnMetadata(normalizedColName, formattedType, nullable, isPrimaryKey, samples));
             }
         }
@@ -202,10 +203,14 @@ public class SchemaMetadataService {
         return foreignKeys;
     }
 
-    private static List<String> loadDistinctSamples(Connection conn, String actualTableName, String actualColName)
+    private static List<String> loadDistinctSamples(
+            Connection conn,
+            String actualTableName,
+            String actualColName,
+            String identifierQuote)
             throws SQLException {
-        String quotedTable = quoteIdentifier(actualTableName);
-        String quotedCol = quoteIdentifier(actualColName);
+        String quotedTable = quoteIdentifier(actualTableName, identifierQuote);
+        String quotedCol = quoteIdentifier(actualColName, identifierQuote);
         String sql = "SELECT DISTINCT " + quotedCol + " FROM " + quotedTable
                 + " WHERE " + quotedCol + " IS NOT NULL ORDER BY " + quotedCol
                 + " LIMIT " + DEFAULT_SAMPLE_LIMIT;
@@ -222,8 +227,19 @@ public class SchemaMetadataService {
         return samples;
     }
 
-    private static String quoteIdentifier(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    private static String resolveIdentifierQuote(DatabaseMetaData metaData) throws SQLException {
+        String rawQuote = metaData.getIdentifierQuoteString();
+        if (rawQuote == null || rawQuote.isBlank()) {
+            return "";
+        }
+        return rawQuote;
+    }
+
+    private static String quoteIdentifier(String identifier, String quote) {
+        if (quote.isEmpty()) {
+            return identifier;
+        }
+        return quote + identifier.replace(quote, quote + quote) + quote;
     }
 
     private static String formatColumnType(String typeName, int columnSize, int decimalDigits) {
